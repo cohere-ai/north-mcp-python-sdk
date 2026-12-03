@@ -1,5 +1,6 @@
 import base64
 import binascii
+from importlib import metadata
 import json
 import logging
 from typing import Any, Callable
@@ -35,6 +36,20 @@ from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
+
+
+def _user_agent() -> str:
+    try:
+        version = metadata.version("north-mcp-python-sdk")
+    except metadata.PackageNotFoundError:
+        version = "unknown"
+    return f"north-mcp-python-sdk/{version}"
+
+
+# Sent when fetching a trusted issuer's OpenID configuration and keys. Some
+# WAFs, such as Cloudflare's in front of some North instances, block urllib's
+# default `Python-urllib/<version>` User-Agent, which would fail every token.
+USER_AGENT = _user_agent()
 
 
 class AuthHeaderTokens(BaseModel):
@@ -513,7 +528,8 @@ class NorthAuthBackend(AuthenticationBackend):
             "Verifying user ID token signature against trusted issuers"
         )
         openid_config_req = urllib.request.Request(
-            url=issuer.rstrip("/") + "/.well-known/openid-configuration"
+            url=issuer.rstrip("/") + "/.well-known/openid-configuration",
+            headers={"User-Agent": USER_AGENT},
         )
         try:
             with urllib.request.urlopen(
@@ -533,7 +549,11 @@ class NorthAuthBackend(AuthenticationBackend):
             )
 
         unverified_header = jwt.get_unverified_header(jwt=raw_token)
-        jwks_client = PyJWKClient(openid_config["jwks_uri"], cache_keys=True)
+        jwks_client = PyJWKClient(
+            openid_config["jwks_uri"],
+            cache_keys=True,
+            headers={"User-Agent": USER_AGENT},
+        )
         kid, algorithm = (
             unverified_header.get("kid"),
             unverified_header.get("alg", "RS256"),
