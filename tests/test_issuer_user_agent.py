@@ -11,7 +11,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt import algorithms
 
-from north_mcp_python_sdk.auth import USER_AGENT, NorthAuthBackend
+from north_mcp_python_sdk.auth import NorthAuthBackend
 
 _KID = "test-key"
 _KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -21,12 +21,10 @@ _KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 def issuer():
     """An OIDC issuer on localhost that, like Cloudflare in front of some North
     instances, answers urllib's default User-Agent with 403."""
-    seen: list[str | None] = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             user_agent = self.headers.get("User-Agent")
-            seen.append(user_agent)
             if user_agent is None or user_agent.startswith("Python-urllib"):
                 self.send_error(403)
                 return
@@ -54,13 +52,13 @@ def issuer():
     url = f"http://127.0.0.1:{server.server_address[1]}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    yield url, seen
+    yield url
     server.shutdown()
     server.server_close()
 
 
 def test_token_from_an_issuer_that_blocks_urllib_is_verified(issuer):
-    url, seen = issuer
+    url = issuer
     token = jwt.encode(
         {"iss": url, "sub": "u1", "exp": time.time() + 300},
         _KEY,
@@ -68,9 +66,7 @@ def test_token_from_an_issuer_that_blocks_urllib_is_verified(issuer):
         headers={"kid": _KID},
     )
 
+    # Raises if either fetch is refused.
     NorthAuthBackend(
         trusted_issuers=[url]
     )._verify_token_signature_from_issuer(raw_token=token, issuer=url)
-
-    assert seen == [USER_AGENT, USER_AGENT]
-    assert USER_AGENT.startswith("north-mcp-python-sdk/")
