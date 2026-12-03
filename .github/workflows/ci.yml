@@ -49,13 +49,14 @@ jobs:
         id: version
         run: |
           python - <<'PY'
+          import os
           import tomllib
           from pathlib import Path
 
           data = tomllib.loads(Path("pyproject.toml").read_text())
           version = data["project"]["version"]
           print(f"version={version}")
-          with open("$GITHUB_OUTPUT", "a") as fh:
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
               fh.write(f"version={version}\n")
           PY
 
