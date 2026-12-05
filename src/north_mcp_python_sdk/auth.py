@@ -19,11 +19,16 @@ try:
 except ImportError:
     from typing_extensions import deprecated
 
+import fastmcp.server.http
 from fastmcp.server.auth import AccessToken, AuthProvider
+from fastmcp.server.auth.middleware import RequireAuthMiddleware
 from fastmcp.server.dependencies import get_access_token, get_http_headers
 import jwt
 from jwt import PyJWKClient
-from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+from mcp.server.auth.middleware.bearer_auth import (
+    AuthenticatedUser,
+    RequireAuthMiddleware as SDKRequireAuthMiddleware,
+)
 from pydantic import BaseModel, Field, ValidationError
 from starlette.authentication import (
     AuthCredentials,
@@ -148,6 +153,27 @@ def _route_path(scope: Scope) -> str:
         return path
     return path[len(root_path) :]
 
+NORTH_AUTHENTICATED_SCOPE_KEY = "north_authenticated"
+
+
+class MarkNorthAuthenticated:
+    """
+    ASGI middleware, placed right after NorthAuthenticationMiddleware, that
+    flags requests it authenticated in the ASGI scope for
+    NorthRequireAuthMiddleware. The scope is server-side, so a client cannot
+    set the flag.
+    """
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope["type"] == "http" and isinstance(
+            scope.get("user"), AuthenticatedUser
+        ):
+            scope[NORTH_AUTHENTICATED_SCOPE_KEY] = True
+        await self.app(scope, receive, send)
+
 
 class NorthAuthenticationMiddleware(AuthenticationMiddleware):
     """
@@ -230,6 +256,32 @@ class NorthAuthenticationMiddleware(AuthenticationMiddleware):
             path,
         )
 
+        return await super().__call__(scope, receive, send)
+
+
+class NorthRequireAuthMiddleware(RequireAuthMiddleware):
+    """
+    FastMCP's RequireAuthMiddleware, minus its `Authorization` header check
+    for requests that North itself authenticated.
+
+    Since fastmcp 3.4.3, RequireAuthMiddleware returns 401 for any request
+    without an `Authorization` header before it looks at `scope["user"]`.
+    That rejects requests that NorthAuthenticationMiddleware authenticated from
+    X-North headers. It marks such requests in the ASGI scope; for those
+    (and only those) this defers to the MCP SDK's check, which still enforces
+    required scopes. Every other request gets FastMCP's behaviour unchanged.
+    """
+
+    @override
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if (
+            scope["type"] == "http"
+            and scope.get(NORTH_AUTHENTICATED_SCOPE_KEY) is True
+            and isinstance(scope.get("user"), AuthenticatedUser)
+        ):
+            return await SDKRequireAuthMiddleware.__call__(
+                self, scope, receive, send
+            )
         return await super().__call__(scope, receive, send)
 
 
@@ -647,6 +699,20 @@ class NorthTokenVerifier(AuthProvider):
         debug: bool | None = None,
     ):
         super().__init__()
+        # Process-wide class swap: FastMCP wraps the MCP routes in its
+        # RequireAuthMiddleware and offers no hook to replace it, so
+        # fastmcp.server.http is pointed at our subclass. It only changes
+        # behaviour for requests North authenticated itself; all other
+        # requests, including other auth providers', take FastMCP's path.
+        # Workaround until FastMCP lets RequireAuthMiddleware honour an
+        # already-authenticated scope["user"].
+        if (
+            fastmcp.server.http.RequireAuthMiddleware
+            is not NorthRequireAuthMiddleware
+        ):
+            fastmcp.server.http.RequireAuthMiddleware = (
+                NorthRequireAuthMiddleware
+            )
         self.trusted_issuers = trusted_issuers
         self.debug = debug if debug is not None else False
         self.logger = logging.getLogger(__name__)
@@ -687,4 +753,5 @@ class NorthTokenVerifier(AuthProvider):
                 on_error=on_auth_error,
                 debug=self.debug,
             ),
+            Middleware(MarkNorthAuthenticated),
         ]

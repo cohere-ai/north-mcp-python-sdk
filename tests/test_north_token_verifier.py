@@ -70,7 +70,7 @@ class TestNorthTokenVerifierMiddleware:
         middleware = verifier.get_middleware()
 
         assert isinstance(middleware, list)
-        assert len(middleware) == 1
+        assert len(middleware) == 2  # auth + MarkNorthAuthenticated
 
     def test_middleware_uses_north_authentication_middleware(self):
         """Test that the middleware uses NorthAuthenticationMiddleware."""
