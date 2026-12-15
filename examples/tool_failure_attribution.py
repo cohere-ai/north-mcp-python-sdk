@@ -26,19 +26,31 @@ TRANSIENT = "transient"
 PERMANENT = "permanent"
 AUTH = "auth"
 QUOTA = "quota"
+RATE_LIMIT = "rate-limit"
 UNKNOWN = "unknown"
+
+# Status codes are anchored on digit boundaries: an unanchored `401` would
+# also match digits inside durations, sizes, ports or request ids.
+_CODE = r"(?<!\d)(?:401|403)(?!\d)"
+_5XX = r"(?<!\d)5\d{2}(?!\d)"
+_4XX = r"(?<!\d)(?:400|422)(?!\d)"
 
 # Ordered: first match wins. Specific signatures must precede generic ones.
 _RULES: tuple[tuple[str, re.Pattern[str], str, str], ...] = (
-    (AUTH, re.compile(r"401|unauthori[sz]ed|invalid (token|api key)|403|forbidden", re.I),
+    (AUTH, re.compile(rf"{_CODE}|unauthori[sz]ed|invalid (token|api key)|forbidden", re.I),
      "credentials rejected", "Check the bearer token / trusted issuer; do not retry."),
-    (QUOTA, re.compile(r"429|quota|rate.?limit|throttl", re.I),
-     "rate or quota limit", "Honour Retry-After or reduce concurrency before retrying."),
-    (PERMANENT, re.compile(r"400|422|invalid (argument|params|schema)|validation|not found|404|destructive", re.I),
-     "invalid request or tool arguments", "Fix the arguments; a retry reproduces the same error."),
-    (TRANSIENT, re.compile(r"timeout|timed out|connection reset|5\d{2}|unavailable|temporarily", re.I),
+    (RATE_LIMIT, re.compile(r"(?<!\d)429(?!\d)|rate.?limit|throttl", re.I),
+     "rate limited", "Honour Retry-After / reset window before the next attempt."),
+    (QUOTA, re.compile(r"quota|credit exhausted", re.I),
+     "account quota exhausted", "Free capacity or raise the quota; blind retries cannot help."),
+    (TRANSIENT, re.compile(rf"timeout|timed out|connection reset|{_5XX}|unavailable|temporarily", re.I),
      "upstream or transport temporarily unavailable", "Bounded backoff with jitter is appropriate."),
+    (PERMANENT, re.compile(rf"{_4XX}|invalid (argument|params|schema)|validation|not found|(?<!\d)404(?!\d)", re.I),
+     "invalid request or tool arguments", "Fix the arguments; a retry reproduces the same error."),
 )
+
+# Rate limits are recoverable after the reset window; exhausted quota is not.
+_RETRYABLE = frozenset({TRANSIENT, RATE_LIMIT})
 
 
 @dataclass(frozen=True)
@@ -61,6 +73,7 @@ class Attempt:
 @dataclass
 class ReconciliationReport:
     ok: bool
+    calls: int = 0
     attempts: list[Attempt] = field(default_factory=list)
     total_wait_ms: int = 0
     retryable_failures: int = 0
@@ -72,9 +85,9 @@ class ReconciliationReport:
 
     def render(self) -> str:
         lines = [
-            f"ok={self.ok} calls={len(self.attempts)} waited={self.total_wait_ms}ms "
-            f"final={self.final_class or '-'} transient={self.retryable_failures} "
-            f"terminal={self.permanent_failures}"
+            f"ok={self.ok} calls={self.calls} failed_attempts={len(self.attempts)} "
+            f"waited={self.total_wait_ms}ms final={self.final_class or '-'} "
+            f"retryable={self.retryable_failures} terminal={self.permanent_failures}"
         ]
         for a in self.attempts:
             lines.append(
@@ -92,7 +105,7 @@ def attribute(error: BaseException | str) -> Attribution:
     msg = str(error)
     for kind, pattern, reason, hint in _RULES:
         if pattern.search(msg):
-            return Attribution(kind, kind == TRANSIENT, reason, hint)
+            return Attribution(kind, kind in _RETRYABLE, reason, hint)
     return Attribution(
         UNKNOWN, False, "unrecognised error signature",
         "Treat as terminal, log the raw error, add a rule once the signature is known.",
@@ -112,9 +125,10 @@ def run_tools(
     rng: Callable[[], float] = random.random,
     sleeper: Callable[[float], None] = time.sleep,
 ) -> ReconciliationReport:
-    """Invoke tool callables, retry only transient failures, return an audit report."""
+    """Invoke tool callables, retry only recoverable failures, return an audit report."""
     report = ReconciliationReport(ok=True)
     for tool, invoke in calls:
+        report.calls += 1
         for n in range(1, max_attempts + 1):
             try:
                 invoke()
@@ -139,8 +153,10 @@ if __name__ == "__main__":
     signatures = [
         "401 Unauthorized: invalid token",
         "429 rate limit exceeded",
+        "request id 50412345 timed out",
         "422 validation: missing required argument 'query'",
         "504 Gateway Timeout",
+        "quota exhausted for project",
         "mysterious control-plane hiccup",
     ]
     for s in signatures:
