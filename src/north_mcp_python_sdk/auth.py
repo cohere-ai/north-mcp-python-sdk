@@ -128,6 +128,27 @@ def get_north_context() -> dict[str, str]:
     return context
 
 
+def _route_path(scope: Scope) -> str:
+    """
+    Return the request path relative to the app's mount point.
+
+    Starlette's ``Mount`` keeps the full path in ``scope["path"]`` and puts
+    the mount prefix in ``scope["root_path"]``, so a server mounted at
+    ``/prefix`` sees ``/prefix/mcp``. This strips the prefix the same way
+    Starlette's router does, so protected paths still match exactly.
+    """
+    path: str = scope.get("path", "")
+    root_path: str = scope.get("root_path", "")
+    if not root_path or not path.startswith(root_path):
+        return path
+    if len(path) == len(root_path):
+        return "/"
+    if path[len(root_path)] != "/":
+        # e.g. root_path "/a" and path "/ab/mcp": not under the mount.
+        return path
+    return path[len(root_path) :]
+
+
 class NorthAuthenticationMiddleware(AuthenticationMiddleware):
     """
     North's authentication middleware for MCP servers that applies authentication
@@ -191,7 +212,7 @@ class NorthAuthenticationMiddleware(AuthenticationMiddleware):
         if scope["type"] == "lifespan":
             return await self.app(scope, receive, send)
 
-        path = scope.get("path", "")
+        path = _route_path(scope)
 
         if not self._should_authenticate(path):
             self.logger.debug(
