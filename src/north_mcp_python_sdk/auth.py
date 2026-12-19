@@ -3,6 +3,7 @@ import binascii
 from importlib import metadata
 import json
 import logging
+import re
 from typing import Any, Callable
 
 try:
@@ -38,12 +39,19 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 
-def _user_agent() -> str:
+def _user_agent(server_name: str | None = None) -> str:
     try:
         version = metadata.version("north-mcp-python-sdk")
     except metadata.PackageNotFoundError:
         version = "unknown"
-    return f"north-mcp-python-sdk/{version}"
+    user_agent = f"north-mcp-python-sdk/{version}"
+    if server_name:
+        # RFC 9110 comment. The name is supplied by the server's author, so
+        # drop characters that would end or confuse the comment.
+        comment = re.sub(r"[()\\\r\n]", "", server_name).strip()
+        if comment:
+            user_agent = f"{user_agent} ({comment})"
+    return user_agent
 
 
 # Sent when fetching a trusted issuer's OpenID configuration and keys. Some
@@ -245,6 +253,7 @@ class NorthAuthBackend(AuthenticationBackend):
     """
 
     _trusted_issuers: list[str] | None
+    _user_agent: str
     debug: bool
     logger: logging.Logger
 
@@ -253,8 +262,10 @@ class NorthAuthBackend(AuthenticationBackend):
         trusted_issuers: list[str] | None = None,
         logger: logging.Logger | None = None,
         debug: bool = False,
+        server_name: str | None = None,
     ):
         self._trusted_issuers = trusted_issuers
+        self._user_agent = _user_agent(server_name)
         self.debug = debug
         self.logger = logger or logging.getLogger("NorthMCP.AuthBackend")
         if debug:
@@ -550,7 +561,7 @@ class NorthAuthBackend(AuthenticationBackend):
         )
         openid_config_req = urllib.request.Request(
             url=issuer.rstrip("/") + "/.well-known/openid-configuration",
-            headers={"User-Agent": USER_AGENT},
+            headers={"User-Agent": self._user_agent},
         )
         try:
             with urllib.request.urlopen(
@@ -573,7 +584,7 @@ class NorthAuthBackend(AuthenticationBackend):
         jwks_client = PyJWKClient(
             openid_config["jwks_uri"],
             cache_keys=True,
-            headers={"User-Agent": USER_AGENT},
+            headers={"User-Agent": self._user_agent},
         )
         kid, algorithm = (
             unverified_header.get("kid"),
@@ -610,6 +621,8 @@ class NorthTokenVerifier(AuthProvider):
             are not verified.
         required_scopes: Optional list of scopes the token must contain.
         debug: Enable debug logging for authentication flow.
+        server_name: Optional name of the server built on this SDK. When set,
+            it is added to the User-Agent sent to trusted issuers.
 
     Example:
         ```python
@@ -645,10 +658,12 @@ class NorthTokenVerifier(AuthProvider):
         trusted_issuers: list[str] | None = None,
         *,
         debug: bool | None = None,
+        server_name: str | None = None,
     ):
         super().__init__()
         self.trusted_issuers = trusted_issuers
         self.debug = debug if debug is not None else False
+        self.server_name = server_name
         self.logger = logging.getLogger(__name__)
         if debug:
             self.logger.setLevel(logging.DEBUG)
@@ -659,6 +674,7 @@ class NorthTokenVerifier(AuthProvider):
             trusted_issuers=self.trusted_issuers,
             logger=self.logger,
             debug=self.debug,
+            server_name=self.server_name,
         )
 
         self.logger.info(f"NorthTokenVerifier backend: {self.backend}")
