@@ -107,3 +107,29 @@ def test_server_name_is_sanitized(name: str, comment: str):
 @pytest.mark.parametrize("name", [None, "", "()", "\\\n"])
 def test_empty_server_name_adds_no_comment(name: str | None):
     assert _user_agent(name) == _user_agent()
+
+
+@pytest.mark.parametrize(
+    ("name", "comment"),
+    [
+        ("caf\u00e9", " (cafe)"),
+        ("Caf\u00e9 M\u00fcnster", " (Cafe Munster)"),
+        ("pharma\u4e2d\u6587", " (pharma)"),
+        ("\u4e2d\u6587\u670d\u52a1", ""),
+    ],
+)
+def test_non_ascii_server_name_is_folded_to_ascii(name: str, comment: str):
+    user_agent = _user_agent(name)
+    # http.client encodes header values as latin-1; this must not raise.
+    user_agent.encode("latin-1")
+    if comment:
+        assert user_agent.endswith(comment)
+    else:
+        assert user_agent == _user_agent()
+
+
+def test_non_ascii_server_name_still_verifies(issuer):
+    url, seen = issuer
+    _verify(url, server_name="\u4e2d\u6587\u670d\u52a1")
+    assert seen
+    assert all(ua == _user_agent() for ua in seen)

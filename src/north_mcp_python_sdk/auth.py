@@ -4,6 +4,7 @@ from importlib import metadata
 import json
 import logging
 import re
+import unicodedata
 from typing import Any, Callable
 
 try:
@@ -49,6 +50,16 @@ def _user_agent(server_name: str | None = None) -> str:
         # RFC 9110 comment. The name is supplied by the server's author, so
         # drop characters that would end or confuse the comment.
         comment = re.sub(r"[()\\\r\n]", "", server_name).strip()
+        # http.client encodes header values as latin-1 and raises
+        # UnicodeEncodeError for anything outside it, which would make token
+        # verification fail for a server with a non-ASCII name. Fold the
+        # comment to ASCII so such names degrade (or disappear) instead.
+        comment = (
+            unicodedata.normalize("NFKD", comment)
+            .encode("ascii", "ignore")
+            .decode("ascii")
+            .strip()
+        )
         if comment:
             user_agent = f"{user_agent} ({comment})"
     return user_agent
