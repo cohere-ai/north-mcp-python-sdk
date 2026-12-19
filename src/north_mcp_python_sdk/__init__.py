@@ -65,6 +65,7 @@ class NorthMCPServer(FastMCP):
             "auth": NorthTokenVerifier(
                 trusted_issuers=trusted_issuers,
                 debug=is_debug,
+                server_name=name,
             ),
         }
 
