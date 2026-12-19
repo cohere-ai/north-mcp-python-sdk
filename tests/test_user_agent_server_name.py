@@ -116,6 +116,11 @@ def test_empty_server_name_adds_no_comment(name: str | None):
         ("Caf\u00e9 M\u00fcnster", " (Cafe Munster)"),
         ("pharma\u4e2d\u6587", " (pharma)"),
         ("\u4e2d\u6587\u670d\u52a1", ""),
+        # NFKD expands fullwidth/compatibility characters, so delimiters can
+        # reappear after folding; they must be stripped after the fold.
+        ("\uff08pharma\uff09", " (pharma)"),
+        ("pharma\uff3c", " (pharma)"),
+        ("\uff08pharma\uff09\u4e2d\u6587", " (pharma)"),
     ],
 )
 def test_non_ascii_server_name_is_folded_to_ascii(name: str, comment: str):

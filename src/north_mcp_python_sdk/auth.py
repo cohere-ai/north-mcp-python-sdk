@@ -47,19 +47,19 @@ def _user_agent(server_name: str | None = None) -> str:
         version = "unknown"
     user_agent = f"north-mcp-python-sdk/{version}"
     if server_name:
-        # RFC 9110 comment. The name is supplied by the server's author, so
-        # drop characters that would end or confuse the comment.
-        comment = re.sub(r"[()\\\r\n]", "", server_name).strip()
+        # RFC 9110 comment. The name is supplied by the server's author.
         # http.client encodes header values as latin-1 and raises
         # UnicodeEncodeError for anything outside it, which would make token
-        # verification fail for a server with a non-ASCII name. Fold the
-        # comment to ASCII so such names degrade (or disappear) instead.
+        # verification fail for a server with a non-ASCII name; fold the name
+        # to ASCII first so such names degrade (or disappear) instead. Only
+        # then drop characters that would end or confuse the comment: NFKD
+        # can turn compatibility characters back into "(" or ")".
         comment = (
-            unicodedata.normalize("NFKD", comment)
+            unicodedata.normalize("NFKD", server_name)
             .encode("ascii", "ignore")
             .decode("ascii")
-            .strip()
         )
+        comment = re.sub(r"[()\\\r\n]", "", comment).strip()
         if comment:
             user_agent = f"{user_agent} ({comment})"
     return user_agent
