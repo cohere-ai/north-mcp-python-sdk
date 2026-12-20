@@ -155,7 +155,11 @@ class NorthAuthenticationMiddleware(AuthenticationMiddleware):
     only to MCP protocol endpoints (/mcp, /sse, /messages/*). Custom routes bypass authentication
     and are intended for operational purposes like Kubernetes health checks.
 
-    MCP servers typically need these authenticated endpoints:
+    Whether a caller must present a valid token depends on the backend. With
+    ``NorthAuthBackend`` and no ``trusted_issuers``, requests without auth
+    headers are allowed through and ID tokens are not signature-verified.
+
+    These are the endpoints that go through the backend:
     - /mcp: JSON-RPC protocol endpoint for MCP communication
     - /sse: Server-sent events endpoint for streaming transport
     - /messages/*: SSE message posting endpoints for client-to-server communication

@@ -54,6 +54,10 @@ North sends an `X-North-ID-Token` with requests. For production, configure
 identity provider. For local development or lower-risk setups, this setting is
 optional and tokens are decoded without signature verification.
 
+Without `trusted_issuers`, requests with no auth headers are also accepted, so
+the user's email may be `None` or a value the caller chose. Do not rely on it
+for access decisions.
+
 ```python
 mcp = NorthMCPServer(
     name="Demo",
@@ -235,7 +239,7 @@ From here:
 
 ### Adding authentication
 
-If you want to test the authentication mechanism locally you can do the following. First start the server with the streamable http transport:
+If you want to see how the user's identity reaches a tool locally you can do the following. `examples/server_with_auth.py` runs without `trusted_issuers`, so the token below is decoded but not verified. First start the server with the streamable http transport:
 
 ```
 uv run examples/server_with_auth.py --transport streamable-http
@@ -251,7 +255,7 @@ Navigate to the MCP Inspector and configure it like this:
 Follow the same process as before. When you call the tool, you should see the following log in the terminal where you started the server:
 
 ```
-This tool was called by: test@company.com
+Add tool called by: test@company.com
 ```
 
 ## Development
