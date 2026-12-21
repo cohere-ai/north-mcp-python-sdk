@@ -260,6 +260,12 @@ class NorthAuthBackend(AuthenticationBackend):
         if debug:
             self.logger.setLevel(logging.DEBUG)
         self.logger.debug("NorthAuthBackend initialized")
+        if not self._auth_is_configured():
+            self.logger.warning(
+                "trusted_issuers is not set: over HTTP, MCP endpoints accept "
+                "callers without a token and do not verify ID token "
+                "signatures. This mode is meant for local development."
+            )
 
     def _has_x_north_headers(self, conn: HTTPConnection) -> bool:
         """Check if any X-North headers are present."""
