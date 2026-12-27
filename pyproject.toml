@@ -6,7 +6,7 @@ readme = "README.md"
 authors = [{ name = "Raphael Cristal", email = "raphael@cohere.com" }]
 requires-python = ">=3.11"
 dependencies = [
- "fastmcp>=3.0.0,<3.4.3",
+ "fastmcp>=3.0.0,<4",
  "opentelemetry-api>=1.28.0",
  "pyjwt[crypto]>=2.10.1",
 ]
