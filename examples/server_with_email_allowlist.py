@@ -1,12 +1,11 @@
 """
-Example: Restricting a Tool to an Email Allow-List
+Example: Restricting a Tool to an Email Allowlist
 
-Tools here deny by default: a caller is refused when there is no email, or
-when the email is not on the allow-list.
+The tool denies by default: callers are refused when their ID token has no
+email, or when the email is not in `APPROVED_EMAILS`.
 
-This is only safe with `trusted_issuers` set, because without it ID tokens are
-not signature-verified. Replace the placeholder issuer below with your
-identity provider before running this example.
+This relies on `trusted_issuers`. Without it, ID tokens are decoded but their
+signatures aren't verified, so callers could claim any email.
 """
 
 import jwt
@@ -23,39 +22,29 @@ mcp = NorthMCPServer(
 )
 
 
-def get_verified_email() -> str:
-    """Return the email from the caller's ID token, or deny access.
-
-    `token.claims["email"]` is not used because it falls back to the unsigned
-    `X-North-User-Email` header when the ID token has no email.
-    """
+def get_verified_email() -> str | None:
+    """Get the email from the caller's verified ID token."""
     token = get_access_token()
-    if token is None or not token.token:
-        raise PermissionError("A verified user identity is required")
 
-    # The server already checked this token's signature against
-    # TRUSTED_ISSUERS, so it only needs decoding here.
+    if token is None:
+        return None
+
+    # token.claims["email"] can come from the unsigned X-North-User-Email
+    # header, so read the ID token. Its signature was already verified.
     id_token = jwt.decode(token.token, options={"verify_signature": False})
-    email = id_token.get("email")
-    if not email:
-        raise PermissionError("A verified email address is required")
-    return email
+    return id_token.get("email")
 
 
 @mcp.tool()
-def greet_user() -> str:
-    """Greet any user with a verified email."""
-    return f"Hello, {get_verified_email()}!"
-
-
-@mcp.tool()
-def approved_only_operation() -> str:
-    """Run an operation that only approved users can call."""
+def restricted_operation() -> str:
+    """Perform an operation that only approved users can call."""
     email = get_verified_email()
+
     if email not in APPROVED_EMAILS:
         raise PermissionError("This tool is restricted to approved users")
-    return f"Operation completed for {email}."
+
+    return f"Operation completed for {email}"
 
 
 if __name__ == "__main__":
-    mcp.run(transport="streamable-http", port=5225)
+    mcp.run(transport="streamable-http", port=5222)

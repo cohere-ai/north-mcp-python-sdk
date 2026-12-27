@@ -1,92 +1,89 @@
-from unittest.mock import Mock
+"""
+Tests for the email allowlist example.
 
+Requests go through the example server's own auth middleware. Only the issuer
+signature check is stubbed.
+"""
+
+import httpx
 import jwt
 import pytest
-from starlette.authentication import AuthenticationError
+import pytest_asyncio
+from asgi_lifespan import LifespanManager
 
-from examples import server_with_email_allowlist as example
+from examples.server_with_email_allowlist import TRUSTED_ISSUERS, mcp
 from north_mcp_python_sdk.auth import NorthAuthBackend
 
+CALL_TOOL = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/call",
+    "params": {"name": "restricted_operation", "arguments": {}},
+}
+MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
 
-@pytest.fixture
-def sign_in(monkeypatch):
-    """Authenticate a request the way the server does, then expose its token.
 
-    Only the signature check, which needs the issuer's keys, is stubbed.
-    """
+@pytest_asyncio.fixture
+async def client(monkeypatch):
     monkeypatch.setattr(
         NorthAuthBackend,
-        "_verify_token_signature_from_issuer",
-        lambda self, *, raw_token, issuer: None,
+        "_verify_token_signature",
+        lambda self, raw_token, decoded_token: None,
     )
-
-    async def _sign_in(
-        claims: dict[str, str], extra_headers: dict[str, str] | None = None
-    ) -> None:
-        id_token = jwt.encode(
-            {"iss": example.TRUSTED_ISSUERS[0], **claims},
-            key="test-key-that-is-long-enough-for-hs256",
-        )
-        conn = Mock(
-            headers={"X-North-ID-Token": id_token, **(extra_headers or {})}
-        )
-        backend = NorthAuthBackend(trusted_issuers=example.TRUSTED_ISSUERS)
-        result = await backend.authenticate(conn)
-        assert result is not None
-        access_token = result[1].access_token
-        monkeypatch.setattr(example, "get_access_token", lambda: access_token)
-
-    return _sign_in
+    app = mcp.http_app(json_response=True, stateless_http=True)
+    async with LifespanManager(app) as manager:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=manager.app),
+            base_url="http://test",
+            headers=MCP_HEADERS,
+        ) as client:
+            yield client
 
 
-@pytest.mark.asyncio
-async def test_approved_email_is_allowed(sign_in):
-    await sign_in({"email": "admin@example.com"})
-
-    assert "admin@example.com" in example.approved_only_operation()
-
-
-@pytest.mark.asyncio
-async def test_unapproved_email_is_denied(sign_in):
-    await sign_in({"email": "someone@example.com"})
-
-    assert "someone@example.com" in example.greet_user()
-    with pytest.raises(PermissionError, match="approved users"):
-        example.approved_only_operation()
-
-
-@pytest.mark.asyncio
-async def test_token_without_email_is_denied(sign_in):
-    await sign_in({"sub": "user-1"})
-
-    with pytest.raises(PermissionError):
-        example.greet_user()
-    with pytest.raises(PermissionError):
-        example.approved_only_operation()
-
-
-@pytest.mark.asyncio
-async def test_unsigned_email_header_is_not_trusted(sign_in):
-    await sign_in(
-        {"sub": "user-1"}, {"X-North-User-Email": "admin@example.com"}
+def x_north_headers(**claims: str) -> dict[str, str]:
+    token = jwt.encode(
+        payload={"iss": TRUSTED_ISSUERS[0], **claims},
+        key="does-not-matter",
     )
-
-    with pytest.raises(PermissionError):
-        example.greet_user()
-    with pytest.raises(PermissionError):
-        example.approved_only_operation()
-
-
-def test_missing_token_is_denied(monkeypatch):
-    monkeypatch.setattr(example, "get_access_token", lambda: None)
-
-    with pytest.raises(PermissionError):
-        example.greet_user()
-    with pytest.raises(PermissionError):
-        example.approved_only_operation()
+    return {"X-North-ID-Token": token}
 
 
 @pytest.mark.asyncio
-async def test_server_rejects_requests_without_auth_headers():
-    with pytest.raises(AuthenticationError):
-        await example.mcp.auth.backend.authenticate(Mock(headers={}))
+async def test_approved_email_is_allowed(client):
+    response = await client.post(
+        "/mcp",
+        json=CALL_TOOL,
+        headers=x_north_headers(email="admin@example.com"),
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    assert not result["isError"]
+    assert "admin@example.com" in result["content"][0]["text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "headers",
+    [
+        x_north_headers(email="someone@example.com"),
+        x_north_headers(sub="user-1"),
+        # The email header is unsigned, so it must not grant access.
+        {
+            **x_north_headers(sub="user-1"),
+            "X-North-User-Email": "admin@example.com",
+        },
+    ],
+    ids=["unapproved_email", "no_email", "unsigned_email_header"],
+)
+async def test_other_callers_are_denied(client, headers: dict[str, str]):
+    response = await client.post("/mcp", json=CALL_TOOL, headers=headers)
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    assert result["isError"]
+    assert "restricted to approved users" in result["content"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_missing_token_is_rejected(client):
+    response = await client.post("/mcp", json=CALL_TOOL)
+    assert response.status_code == 401
