@@ -39,7 +39,7 @@ mcp = NorthMCPServer(name="Demo", health_check=False)
 
 This repository contains example servers that you can use as a quickstart. You can find them in the [examples directory](https://github.com/cohere-ai/north-mcp-python-sdk/tree/main/examples).
 
-Examples cover authentication, tool metadata for the North UI, debug mode, and OpenTelemetry (`examples/telemetry-demo/`).
+Examples cover authentication, restricting tools by email (`examples/server_with_email_allowlist.py`), tool metadata for the North UI, debug mode, and OpenTelemetry (`examples/telemetry-demo/`).
 
 
 ## Authentication
