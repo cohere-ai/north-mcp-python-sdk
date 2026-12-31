@@ -650,10 +650,11 @@ class NorthTokenVerifier(AuthProvider):
         self.trusted_issuers = trusted_issuers
         self.debug = debug if debug is not None else False
         self.logger = logging.getLogger(__name__)
+        # Only raise the level when asked to. Setting it on the way past would
+        # overwrite whatever the application configured for this logger, and a
+        # library does not get to decide that.
         if debug:
             self.logger.setLevel(logging.DEBUG)
-        else:
-            self.logger.setLevel(logging.INFO)
 
         self.backend = NorthAuthBackend(
             trusted_issuers=self.trusted_issuers,
