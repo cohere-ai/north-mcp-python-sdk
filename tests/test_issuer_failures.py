@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 import jwt
 import pytest
-from jwt.exceptions import PyJWKClientError
+from jwt.exceptions import PyJWKClientConnectionError, PyJWKClientError
 from starlette.authentication import AuthenticationError
 
 from north_mcp_python_sdk.auth import NorthAuthBackend
@@ -73,3 +73,29 @@ async def test_unknown_key_id_is_an_auth_error():
         pytest.raises(AuthenticationError),
     ):
         await backend.authenticate(_connection())
+
+
+@pytest.mark.asyncio
+async def test_unreachable_key_set_is_reported_as_a_fetch_failure(caplog):
+    """An unreachable key set is not the caller's fault, and says so."""
+    backend = _backend()
+    config = {"issuer": ISSUER, "jwks_uri": f"{ISSUER}/jwks"}
+    client = Mock()
+    client.get_signing_key.side_effect = PyJWKClientConnectionError(
+        "Fail to fetch data from the url"
+    )
+
+    with (
+        patch(
+            "north_mcp_python_sdk.auth.urllib.request.urlopen",
+            return_value=_ConfigResponse(config),
+        ),
+        patch("north_mcp_python_sdk.auth.PyJWKClient", return_value=client),
+        pytest.raises(
+            AuthenticationError, match="unable to fetch issuer signing keys"
+        ),
+    ):
+        await backend.authenticate(_connection())
+
+    # ...and it is logged by default, not only at debug level.
+    assert "Failed to fetch signing keys" in caplog.text
