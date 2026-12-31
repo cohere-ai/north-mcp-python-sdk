@@ -489,9 +489,12 @@ class NorthAuthBackend(AuthenticationBackend):
         self, conn: HTTPConnection
     ) -> tuple[AuthCredentials, BaseUser] | None:
         self.logger.debug("Authenticating request from %s", conn.client)
-        # Log all headers in debug mode (be careful with sensitive data)
-        headers_debug = {k: v for k, v in conn.headers.items()}
-        self.logger.debug("Request headers: %s", headers_debug)
+        # Header *names* only: the values here are bearer tokens, North ID
+        # tokens and connector credentials, and a debug log must not copy them
+        # out. The names are what makes a log useful for diagnosis.
+        self.logger.debug(
+            "Request header names: %s", ", ".join(sorted(conn.headers.keys()))
+        )
 
         if not self._auth_is_configured():
             if self._has_x_north_headers(conn):
