@@ -23,6 +23,7 @@ from fastmcp.server.auth import AccessToken, AuthProvider
 from fastmcp.server.dependencies import get_access_token, get_http_headers
 import jwt
 from jwt import PyJWKClient
+from jwt.exceptions import PyJWKClientConnectionError, PyJWKClientError
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from pydantic import BaseModel, Field, ValidationError
 from starlette.authentication import (
@@ -582,10 +583,31 @@ class NorthAuthBackend(AuthenticationBackend):
         if not kid:
             raise AuthenticationError("Token missing key identifier")
 
+        # A token can name a key id the issuer does not publish (a rotated key,
+        # or any client that makes one up). PyJWKClient raises for that, and for
+        # a key set it cannot fetch, so it becomes an authentication failure
+        # rather than a traceback.
+        try:
+            signing_key = jwks_client.get_signing_key(kid).key
+        except PyJWKClientConnectionError as e:
+            # The issuer's key set could not be fetched at all: that is our
+            # side of the failure, not the caller's token.
+            self.logger.error(
+                "Failed to fetch signing keys from %s: %s", issuer, e
+            )
+            raise AuthenticationError(
+                "Failed to verify token: unable to fetch issuer signing keys"
+            )
+        except PyJWKClientError as e:
+            self.logger.debug("No signing key for key id %s: %s", kid, e)
+            raise AuthenticationError(
+                "unable to verify token: no matching signing key"
+            )
+
         # This will raise an exception if the signature is invalid
         jwt.decode(
             jwt=raw_token,
-            key=jwks_client.get_signing_key(kid).key,
+            key=signing_key,
             algorithms=[algorithm],
             issuer=issuer,
             options={"verify_signature": True, "verify_aud": False},
